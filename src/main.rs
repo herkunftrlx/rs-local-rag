@@ -92,10 +92,18 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
     let mut exts = default_exts();
     let mut chunk_lines = 36usize;
     let mut overlap = 6usize;
+    let mut after_sep = false;
 
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
+        let arg = args[i].as_str();
+        if after_sep {
+            roots.push(PathBuf::from(arg));
+            i += 1;
+            continue;
+        }
+        match arg {
+            "--" => after_sep = true,
             "--index" => {
                 i += 1;
                 index_path = PathBuf::from(args.get(i).ok_or("--index requires path")?);
@@ -116,6 +124,9 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
                     .ok_or("--chunk-lines requires integer")?
                     .parse()
                     .map_err(|_| "invalid --chunk-lines")?;
+                if chunk_lines < 4 {
+                    return Err(format!("--chunk-lines must be >= 4 (got {chunk_lines})"));
+                }
             }
             "--overlap" => {
                 i += 1;
@@ -125,6 +136,9 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
                     .parse()
                     .map_err(|_| "invalid --overlap")?;
             }
+            other if other.starts_with('-') => {
+                return Err(format!("unknown index flag: {other}"));
+            }
             other => roots.push(PathBuf::from(other)),
         }
         i += 1;
@@ -132,6 +146,12 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
 
     if roots.is_empty() {
         roots.push(PathBuf::from("."));
+    }
+
+    for r in &roots {
+        if !r.exists() {
+            return Err(format!("path does not exist: {}", r.display()));
+        }
     }
 
     let files = collect_files(&roots, &exts, 2 * 1024 * 1024);
@@ -149,8 +169,13 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
         .map(|m| m.len() as f64 / 1024.0)
         .unwrap_or(0.0);
 
+    let skipped_note = if stats.skipped_non_utf8 > 0 {
+        format!(", skipped_non_utf8={}", stats.skipped_non_utf8)
+    } else {
+        String::new()
+    };
     println!(
-        "indexed {} files ({} chunks) -> {} ({size_kb:.1} KiB) in {:.1} ms [added={}, updated={}, unchanged={}, removed={}]",
+        "indexed {} files ({} chunks) -> {} ({size_kb:.1} KiB) in {:.1} ms [added={}, updated={}, unchanged={}, removed={}{skipped_note}]",
         stats.total_files,
         stats.total_chunks,
         index_path.display(),
@@ -169,10 +194,18 @@ fn cmd_query(args: &[String]) -> Result<(), String> {
     let mut top_k = 5usize;
     let mut mode = SearchMode::Hybrid;
     let mut json = false;
+    let mut after_sep = false;
 
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
+        let arg = args[i].as_str();
+        if after_sep {
+            query_parts.push(arg);
+            i += 1;
+            continue;
+        }
+        match arg {
+            "--" => after_sep = true,
             "--index" => {
                 i += 1;
                 index_path = PathBuf::from(args.get(i).ok_or("--index requires path")?);
@@ -190,6 +223,9 @@ fn cmd_query(args: &[String]) -> Result<(), String> {
                 mode = SearchMode::parse(args.get(i).ok_or("--mode requires value")?)?;
             }
             "--json" => json = true,
+            other if other.starts_with('-') => {
+                return Err(format!("unknown query flag: {other}"));
+            }
             other => query_parts.push(other),
         }
         i += 1;

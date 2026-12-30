@@ -38,7 +38,8 @@ Voidtools **Everything** dosya **adlarında** NTFS MFT üzerinden ışık hızı
   - `"FNV-1a checksum"` → `guardrail-ml/trainer/model.py:70-103` (`0.17 ms`)
   - `"SSE redaction"` → `guardrail-rs/src/proxy.rs:486-516` (`0.16 ms`)
 - **Sorgu hızı (`500` hibrit RRF iterasyonu):** **`0.142 ms/query` (`7,058 QPS`)**
-- **Testler:** `6/6` birim testi geçer, `cargo clippy --all-targets -- -D warnings` uyarısız (`0`).
+- **Testler:** `8/8` birim testi geçer, `cargo clippy --all-targets -- -D warnings` uyarısız (`0`).
+- **v0.1.1 düzeltmeleri:** Aynı saniye/aynı boyut düzenlemelerini yakalayan `mtime_nanos` izleme, UTF-8 olmayan atlanan dosyalar için `skipped_non_utf8` sayacı, `RLRG v1` sınır/boyut doğrulaması, Türkçe `İ`/aksan katlamalı snippet ortalama ve var olmayan yol / geçersiz flag / `--chunk-lines < 4` reddi.
 
 > **Sınırlama notu:** Vektör katmanı yerel, sıfır-bağımlılıklı determinant karakter/kelime karma gömmesidir; ağır harici transformer/LLM embedding modellerinin eşanlamlı muhakemesi yerine hız, morfolojik benzerlik, yazım hatası toleransı ve sıfır çalışma zamanı maliyeti için tasarlanmıştır.
 

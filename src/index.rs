@@ -15,6 +15,7 @@ const FORMAT_VERSION: u32 = 1;
 pub struct FileEntry {
     pub path: String,
     pub mtime_secs: u64,
+    pub mtime_nanos: u32,
     pub file_size: u64,
 }
 
@@ -33,6 +34,7 @@ pub struct IndexStats {
     pub updated: usize,
     pub unchanged: usize,
     pub removed: usize,
+    pub skipped_non_utf8: usize,
     pub total_files: usize,
     pub total_chunks: usize,
     pub elapsed_ms: f64,
@@ -91,15 +93,18 @@ impl RagIndex {
                 continue;
             };
             let file_size = meta.len();
-            let mtime_secs = meta
+            let (mtime_secs, mtime_nanos) = meta
                 .modified()
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
+                .map(|d| (d.as_secs(), d.subsec_nanos()))
+                .unwrap_or((0, 0));
 
             if let Some((old_entry, old_cs)) = old_by_path.remove(&norm_path) {
-                if old_entry.mtime_secs == mtime_secs && old_entry.file_size == file_size {
+                if old_entry.mtime_secs == mtime_secs
+                    && old_entry.mtime_nanos == mtime_nanos
+                    && old_entry.file_size == file_size
+                {
                     let file_id = new_files.len() as u32;
                     new_files.push(old_entry);
                     for mut c in old_cs {
@@ -114,6 +119,7 @@ impl RagIndex {
                     new_files.push(FileEntry {
                         path: norm_path,
                         mtime_secs,
+                        mtime_nanos,
                         file_size,
                     });
                     append_file_chunks(
@@ -124,6 +130,8 @@ impl RagIndex {
                         &mut new_chunks,
                     );
                     stats.updated += 1;
+                } else {
+                    stats.skipped_non_utf8 += 1;
                 }
                 continue;
             }
@@ -133,6 +141,7 @@ impl RagIndex {
                 new_files.push(FileEntry {
                     path: norm_path,
                     mtime_secs,
+                    mtime_nanos,
                     file_size,
                 });
                 append_file_chunks(
@@ -143,6 +152,8 @@ impl RagIndex {
                     &mut new_chunks,
                 );
                 stats.added += 1;
+            } else {
+                stats.skipped_non_utf8 += 1;
             }
         }
 
@@ -165,6 +176,7 @@ impl RagIndex {
         for f in &self.files {
             push_str(&mut payload, &f.path);
             push_u64(&mut payload, f.mtime_secs);
+            push_u32(&mut payload, f.mtime_nanos);
             push_u64(&mut payload, f.file_size);
         }
         push_u32(&mut payload, self.chunks.len() as u32);
@@ -211,21 +223,32 @@ impl RagIndex {
         let chunk_lines = read_u32(payload, &mut pos)? as usize;
         let overlap = read_u32(payload, &mut pos)? as usize;
         let num_files = read_u32(payload, &mut pos)? as usize;
-        let mut files = Vec::with_capacity(num_files);
+        let max_files = payload.len() / 24 + 1;
+        let mut files = Vec::with_capacity(num_files.min(max_files));
         for _ in 0..num_files {
             let path = read_str(payload, &mut pos)?;
             let mtime_secs = read_u64(payload, &mut pos)?;
+            let mtime_nanos = read_u32(payload, &mut pos)?;
             let file_size = read_u64(payload, &mut pos)?;
             files.push(FileEntry {
                 path,
                 mtime_secs,
+                mtime_nanos,
                 file_size,
             });
         }
         let num_chunks = read_u32(payload, &mut pos)? as usize;
-        let mut chunks = Vec::with_capacity(num_chunks);
+        let min_chunk_bytes = 16 + EMBED_DIM * 4;
+        let max_chunks = payload.len() / min_chunk_bytes + 1;
+        let mut chunks = Vec::with_capacity(num_chunks.min(max_chunks));
         for _ in 0..num_chunks {
             let file_id = read_u32(payload, &mut pos)?;
+            if (file_id as usize) >= files.len() {
+                return Err(format!(
+                    "corrupt index: chunk file_id {file_id} out of bounds (files={})",
+                    files.len()
+                ));
+            }
             let start_line = read_u32(payload, &mut pos)?;
             let end_line = read_u32(payload, &mut pos)?;
             let text = read_str(payload, &mut pos)?;
@@ -240,6 +263,12 @@ impl RagIndex {
                 text,
                 embedding,
             });
+        }
+        if pos != payload.len() {
+            return Err(format!(
+                "corrupt index: unexpected trailing bytes (parsed={pos}, total={})",
+                payload.len()
+            ));
         }
 
         let mut idx = Self {
@@ -394,6 +423,26 @@ mod tests {
         let last = tampered.len() - 1;
         tampered[last] ^= 0xFF;
         assert!(RagIndex::load_from_bytes(&tampered).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_same_second_same_size_edit_via_mtime_nanos() {
+        let dir = unique_tmp_dir("subsec");
+        let f = dir.join("same_size.rs");
+        fs::write(&f, "pub fn alpha_token_one() {}\n").unwrap();
+
+        let mut idx = RagIndex::new(36, 6);
+        let s1 = idx.update_from_paths(std::slice::from_ref(&f));
+        assert_eq!(s1.added, 1);
+
+        // Immediately rewrite same byte length within the same second
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&f, "pub fn omega_token_two() {}\n").unwrap();
+        let s2 = idx.update_from_paths(std::slice::from_ref(&f));
+        assert_eq!(s2.updated, 1, "expected same-second same-size edit to reindex");
+        assert!(idx.chunks[0].text.contains("omega_token_two"));
 
         let _ = fs::remove_dir_all(&dir);
     }

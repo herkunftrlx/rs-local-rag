@@ -1,6 +1,6 @@
 [package]
 name = "rs-local-rag"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 authors = ["Deniz Ilgaz <herkunftrlx>"]
 description = "Zero-dependency pure-Rust local hybrid file-content search (BM25 + hashed semantic embeddings + RRF) with incremental binary index."

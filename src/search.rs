@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::embed::{cosine_similarity, embed_text};
 use crate::index::RagIndex;
@@ -122,14 +122,12 @@ fn make_snippet(text: &str, q_tokens: &[String], max_lines: usize) -> String {
         return lines.join("\n");
     }
 
+    let q_set: HashSet<&str> = q_tokens.iter().map(String::as_str).collect();
     let mut best_idx = 0usize;
     let mut best_hits = 0usize;
     for (i, line) in lines.iter().enumerate() {
-        let lower = line.to_lowercase();
-        let hits = q_tokens
-            .iter()
-            .filter(|t| lower.contains(t.as_str()))
-            .count();
+        let line_tokens: HashSet<String> = tokenize(line).into_iter().collect();
+        let hits = q_set.iter().filter(|&&t| line_tokens.contains(t)).count();
         if hits > best_hits {
             best_hits = hits;
             best_idx = i;
@@ -149,9 +147,9 @@ mod tests {
     #[test]
     fn hybrid_search_finds_exact_and_fuzzy_matches() {
         let files = vec![
-            FileEntry { path: "src/inject.rs".into(), mtime_secs: 1, file_size: 10 },
-            FileEntry { path: "src/proxy.rs".into(), mtime_secs: 1, file_size: 10 },
-            FileEntry { path: "README.md".into(), mtime_secs: 1, file_size: 10 },
+            FileEntry { path: "src/inject.rs".into(), mtime_secs: 1, mtime_nanos: 0, file_size: 10 },
+            FileEntry { path: "src/proxy.rs".into(), mtime_secs: 1, mtime_nanos: 0, file_size: 10 },
+            FileEntry { path: "README.md".into(), mtime_secs: 1, mtime_nanos: 0, file_size: 10 },
         ];
         let texts = [
             "pub fn detect_homoglyph_spoofing(text: &str) -> bool { true }",
@@ -184,5 +182,22 @@ mod tests {
         // Typo/accent-folded semantic query
         let fuzzy = search_index(&idx, "turkce tokne fertlity sikistirma", 2, SearchMode::Hybrid);
         assert_eq!(fuzzy[0].path, "README.md");
+    }
+
+    #[test]
+    fn snippet_centers_on_turkish_dotted_i_and_folded_tokens() {
+        let mut lines = Vec::new();
+        for i in 1..=14 {
+            lines.push(format!("filler line {i}"));
+        }
+        lines.push("İSTANBUL bellek sızıntısı raporu burada".to_string());
+        lines.push("ikinci satır".to_string());
+        for i in 17..=29 {
+            lines.push(format!("tail line {i}"));
+        }
+        let doc = lines.join("\n");
+        let q_tokens = tokenize("istanbul sizintisi");
+        let snip = make_snippet(&doc, &q_tokens, 5);
+        assert!(snip.contains("İSTANBUL bellek sızıntısı"), "got snippet: {snip:?}");
     }
 }
